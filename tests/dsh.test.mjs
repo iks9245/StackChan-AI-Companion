@@ -350,7 +350,7 @@ test('sent objects carry only protocol fields and fixed labels', () => {
   assert.ok(!text.includes('approval-secret'));
 });
 
-test('macOS: opens the installed bridge app and stays while this DSH process runs', () => {
+test('macOS: opens the installed bridge app and stays while this DSH process runs', { skip: process.platform === 'win32' }, () => {
   const settings = { workspacePath: '/Users/me/a b', bridgePort: 47653 };
   const app = '/Users/me/a b/.build/StackChan Bridge.app';
   assert.deepEqual(macBridgeCommand(settings, path => path === app), ['/usr/bin/open', ['-g', '-j', app,
