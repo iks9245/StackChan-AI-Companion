@@ -5,13 +5,12 @@ Antigravity launches, before the first message is sent), exposes zero tools,
 and exits cleanly when Antigravity closes stdin.
 """
 import json
-import os
 from pathlib import Path
 import socket
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from status import _launch_bridge
+from status import _launch_bridge, bridge_port
 
 
 def _bridge_listening(port):
@@ -24,7 +23,7 @@ def _bridge_listening(port):
 
 def ensure_bridge():
     try:
-        port = int(os.environ.get('STACKCHAN_BRIDGE_PORT', '47653'))
+        port = bridge_port()
     except ValueError:
         port = 47653
     if not _bridge_listening(port):

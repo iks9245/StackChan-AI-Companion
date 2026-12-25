@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { request } from 'node:http';
 import { connect } from 'node:net';
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +25,8 @@ const PACKAGE_DIR = dirname(fileURLToPath(import.meta.url));
 const SETTINGS_FILE = join(homedir(), '.dsh', 'stackchan-status.json');
 
 const BRIDGE_HOST = '127.0.0.1';
+const IS_MAC = process.platform === 'darwin';
+const DEFAULT_PORT = IS_MAC ? 'auto' : 'COM3';
 const LOG_FILE = join(homedir(), '.dsh', 'stackchan-plugin.log');
 const CODEX_PYTHON = join(
   homedir(), '.cache', 'codex-runtimes', 'codex-primary-runtime', 'dependencies', 'python', 'python.exe',
@@ -247,7 +249,7 @@ function loadSettings() {
   }
   const port = process.env.STACKCHAN_BRIDGE_PORT ?? file.bridgePort;
   return {
-    comPort: process.env.STACKCHAN_COM_PORT ?? file.comPort ?? 'COM3',
+    comPort: process.env.STACKCHAN_COM_PORT ?? file.comPort ?? DEFAULT_PORT,
     transport: process.env.STACKCHAN_TRANSPORT ?? file.transport ?? 'serial',
     bridgePort: Number(port ?? 47653) || 47653,
     autoStartBridge: process.env.STACKCHAN_AUTOSTART != null
@@ -443,9 +445,9 @@ function post(port, event) {
       hostname: BRIDGE_HOST, port, path: '/event', method: 'POST',
       agent: false,
       headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
-    }, res => { res.resume(); resolve(); });
+    }, res => { res.resume(); resolve(true); });
     req.setTimeout(350, () => req.destroy());
-    req.on('error', () => resolve());
+    req.on('error', () => resolve(false));
     req.end(body);
   });
 }
@@ -460,6 +462,25 @@ function bridgeUp(port) {
   });
 }
 
+// macOS: open the app built by tools/install-macos.py, which holds the Bluetooth and
+// Accessibility permissions and reads the shared settings file itself. It also watches
+// this process, so it serves `dsh web` as well as the desktop app.
+export function macBridgeCommand(settings, exists = existsSync) {
+  const app = [settings.workspacePath, dirname(PACKAGE_DIR)].filter(Boolean)
+    .map(root => join(root, '.build', 'StackChan Bridge.app'))
+    .find(candidate => exists(candidate));
+  return app && ['/usr/bin/open', ['-g', '-j', app, '--args',
+    '--owner-pid', String(process.pid), '--bridge-port', String(settings.bridgePort)]];
+}
+
+function runQuietly(command, args) {
+  return new Promise(resolve => {
+    const child = spawn(command, args, { stdio: 'ignore' });
+    child.on('error', err => { log(`${command}: ${err.message}`); resolve(); });
+    child.on('close', code => resolve(code));
+  });
+}
+
 // Start the local bridge only when nothing is listening on its port already. The PATH
 // `python.exe` on some machines is the Microsoft Store stub, so prefer a runtime that
 // is known to carry pyserial.
@@ -467,6 +488,13 @@ async function startBridge(settings) {
   const up = await bridgeUp(settings.bridgePort);
   log(`startBridge: port ${settings.bridgePort} listening=${up}`);
   if (up) return null;
+
+  if (IS_MAC) {
+    const command = macBridgeCommand(settings);
+    if (command) await runQuietly(...command);
+    else log('startBridge: StackChan Bridge.app not found; run tools/install-macos.py');
+    return null;
+  }
 
   // Accept the repo layout (bridge beside the package) and the installed layout
   // (bridge one level up), so the same file works wherever it is placed.
@@ -516,7 +544,7 @@ async function startBridge(settings) {
 // --- settings page backend ---------------------------------------------------
 
 const DEFAULT_SETTINGS = {
-  comPort: 'COM3',
+  comPort: DEFAULT_PORT,
   transport: 'serial',
   bridgePort: 47653,
   autoStartBridge: true,
@@ -540,6 +568,11 @@ function writeSettingsFile(next) {
 
 // Enumerate the serial ports Windows knows about (no native module needed).
 function listPorts() {
+  if (IS_MAC) {
+    // pyserial finds the robot by its USB vendor ID when the port is `auto`.
+    return Promise.resolve(['auto', ...readdirSync('/dev')
+      .filter(name => name.startsWith('cu.usb')).sort().map(name => `/dev/${name}`)]);
+  }
   return new Promise(resolve => {
     const child = spawn('powershell.exe', [
       '-NoProfile', '-Command', '[System.IO.Ports.SerialPort]::GetPortNames()',
@@ -589,11 +622,16 @@ export function apply(ctx) {
   let disposed = false;
   let child = null;
   let cancelled = false;
+  let lastLaunch = 0;
 
   const restartBridge = async () => {
     if (child) {
       child.kill();
       child = null;
+      await new Promise(resolve => setTimeout(resolve, 400));
+    }
+    if (IS_MAC) {
+      await runQuietly('/usr/bin/pkill', ['-U', String(process.getuid()), '-x', 'StackChanBridge']);
       await new Promise(resolve => setTimeout(resolve, 400));
     }
     if (!settings.autoStartBridge || cancelled) return;
@@ -610,7 +648,12 @@ export function apply(ctx) {
       while (!disposed && queue.size) {
         const [id, next] = queue.entries().next().value;
         queue.delete(id);
-        await post(settings.bridgePort, next);
+        const sent = await post(settings.bridgePort, next);
+        // On macOS the bridge may have left with another assistant before DSH came up.
+        if (!sent && IS_MAC && settings.autoStartBridge && Date.now() - lastLaunch > 5000) {
+          lastLaunch = Date.now();
+          await startBridge(settings);
+        }
       }
     } finally {
       flushing = false;

@@ -1,4 +1,4 @@
-"""Optional Windows BLE fallback. No radio, scanning or worker on the normal USB path."""
+"""Optional BLE fallback (Windows and macOS). No radio, scanning or worker on the normal USB path."""
 import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,9 +10,15 @@ SERVICE = '65bb87ea-4b95-4d28-a282-b7205fd10ca0'
 RX = '65bb87ea-4b95-4d28-a282-b7205fd10ca1'
 
 
+MAC = r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}'
+UUID = r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+
+
 def check_address(address):
-    if not isinstance(address, str) or not re.fullmatch(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}', address):
-        raise ValueError('Expected the Bluetooth address on the StackChan dashboard (AA:BB:CC:DD:EE:FF)')
+    # macOS hides Bluetooth addresses and gives each peripheral an identifier of its own.
+    if not isinstance(address, str) or not re.fullmatch(MAC + '|' + UUID, address):
+        raise ValueError('Expected the Bluetooth address on the StackChan dashboard (AA:BB:CC:DD:EE:FF), '
+                         'or on macOS the identifier printed by --ble-scan')
     return address.upper()
 
 
@@ -41,20 +47,47 @@ async def connect_paired(address):
     # Some Windows adapters reject UUID-filtered service discovery. Validate
     # both UUIDs after enumeration instead, before sending any status bytes.
     async with BleakClient(device, timeout=10, pair=False) as client:
-        service = client.services.get_service(SERVICE)
-        rx = service.get_characteristic(RX) if service else None
-        if not rx or 'write' not in rx.properties:
-            raise OSError('StackChan status service not found')
-        async def send(frame):
-            await client.write_gatt_char(rx, frame, response=True)
-        yield send
+        yield sender(client)
+
+
+def sender(client):
+    service = client.services.get_service(SERVICE)
+    rx = service.get_characteristic(RX) if service else None
+    if not rx or 'write' not in rx.properties:
+        raise OSError('StackChan status service not found')
+
+    async def send(frame):
+        await client.write_gatt_char(rx, frame, response=True)
+    return send
+
+
+@asynccontextmanager
+async def connect_macos(identifier):
+    # Only the configured peripheral, never the first device with a matching name. macOS has
+    # no pairing API: it asks for the PIN on the first write, which the firmware accepts only
+    # over an authenticated, bonded link.
+    from bleak import BleakClient, BleakScanner
+    device = await BleakScanner.find_device_by_address(identifier, timeout=8, service_uuids=[SERVICE])
+    if device is None:
+        raise OSError('BLE device unavailable')
+    async with BleakClient(device, timeout=15) as client:
+        yield sender(client)
+
+
+async def scan(timeout=8):
+    """Nearby StackChan devices as (identifier, name)."""
+    from bleak import BleakScanner
+    found = await BleakScanner.discover(timeout=timeout, return_adv=True, service_uuids=[SERVICE])
+    return [(device.address, adv.local_name or device.name or '') for device, adv in found.values()]
 
 
 class Fallback:
     """One latest-value mailbox, owned by the BLE loop. Never block USB on WinRT."""
-    def __init__(self, address, connect=connect_paired, retry=2):
+    def __init__(self, address, connect=None, retry=2, first_write=60 if sys.platform == 'darwin' else 3):
         self.address = check_address(address)
-        self.connect, self.retry = connect, retry
+        self.connect = connect or (connect_macos if sys.platform == 'darwin' else connect_paired)
+        self.retry = retry
+        self.first_write = first_write  # on macOS this includes typing the PIN
         self.thread = self.task = self.frame = None
         self.active = False
 
@@ -119,7 +152,7 @@ class Fallback:
                     first = True
                     while self.frame is not None:
                         self.changed.clear()
-                        async with asyncio.timeout(3):
+                        async with asyncio.timeout(self.first_write if first else 3):
                             await send(self.frame)
                         if first:
                             print('BLE status write acknowledged', flush=True)

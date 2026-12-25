@@ -1,0 +1,58 @@
+name: tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: python -m pip install -r bridge/requirements.txt
+      - run: python -B -X utf8 -m unittest discover -s tests -p "test_*.py"
+      - run: node --test tests/dsh.test.mjs
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.13' }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Install the bridge
+        run: |
+          python tools/install-macos.py --ble --antigravity
+          .build/venv/bin/python3 -m pip install -q -r bridge/requirements-macos-approval.txt
+          cat ~/.dsh/stackchan-status.json
+          codesign --verify --verbose ".build/StackChan Bridge.app"
+      - run: .build/venv/bin/python3 -B -X utf8 -m unittest discover -s tests -p 'test_*.py'
+      - run: node --test tests/dsh.test.mjs
+      - name: Hook to bridge app, end to end without a robot
+        run: |
+          log=~/Library/Logs/StackChanBridge.log
+          open -g -j ".build/StackChan Bridge.app" --args --preview --owner-pid $$
+          for _ in $(seq 50); do nc -z 127.0.0.1 47653 && break; sleep 0.2; done
+          echo '{"hook_event_name":"PreToolUse","session_id":"ci","tool_name":"apply_patch"}' |
+            /usr/bin/python3 -I -B plugins/stackchan-codex/hooks/status.py
+          sleep 1; cat "$log"; grep -q 'CODEX CODING' "$log"
+          echo '{"hookEventName":"PreToolUse","conversationId":"ci","toolCall":{"name":"ask_question"}}' |
+            sh -c "$(python3 -c 'import json,os; print(json.load(open(os.path.expanduser("~/.gemini/config/plugins/stackchan-antigravity/hooks.json")))["stackchan-status"]["Stop"][0]["command"])')"
+          sleep 1; cat "$log"; grep -q 'AGY WAITING' "$log"
+          pgrep -a -U "$(id -u)" -f 'StackChan Bridge\.app/Contents/MacOS/'
+          pkill -U "$(id -u)" -x StackChanBridge
+          sleep 1; ! nc -z 127.0.0.1 47653
+      - name: Uninstall
+        run: |
+          python tools/install-macos.py --uninstall
+          test ! -e ~/.gemini/config/plugins/stackchan-antigravity
+          test ! -e ".build/StackChan Bridge.app"

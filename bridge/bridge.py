@@ -4,6 +4,8 @@ from datetime import datetime
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
+import sys
 from threading import Event, Lock, Thread
 from typing import NamedTuple
 import time
@@ -269,8 +271,10 @@ def listen(port, sessions):
             pass
 
     # A simultaneous launch must lose the bind race before touching COM3.
+    # On POSIX the option does not permit a second listener; it only skips TIME_WAIT,
+    # which would otherwise block a relaunch for up to a minute.
     class LocalServer(ThreadingHTTPServer):
-        allow_reuse_address = False
+        allow_reuse_address = os.name != 'nt'
 
     return LocalServer((HOST, port), Handler)
 
@@ -290,6 +294,8 @@ def pump(usb, stop):
         if not raw:
             continue
         text = raw.decode("utf-8", "replace").rstrip()
+        if sys.platform == 'darwin' and text.startswith(('NEON ', 'CHARGE limit=')):
+            continue  # periodic lines would keep growing the log file of the background app
         if text.startswith("RUN"):
             key = text[text.find("clip="):]
             if key == last:
@@ -337,7 +343,9 @@ class MidiLink:
 
 def watch_approval(sessions, shutdown):
     from display import agy_approval_visible, approval_visible
-    # Never block serial output while Windows queries the accessibility tree.
+    # Never block serial output while the system queries the accessibility tree.
+    # Each query is slower on macOS, so ask less often.
+    interval = 1 if sys.platform == 'darwin' else 0.45
     while not shutdown.is_set():
         pending = sessions.approval_candidates()
         if pending:
@@ -345,7 +353,7 @@ def watch_approval(sessions, shutdown):
         agy_pending = sessions.agy_approval_candidates()
         if agy_pending:
             sessions.confirm_agy_approval(agy_pending, agy_approval_visible())
-        sessions.approval_check.wait(0.45 if (pending or agy_pending) else None)
+        sessions.approval_check.wait(interval if (pending or agy_pending) else None)
 
 
 def run(port, preview, midi=None, bridge_port=PORT, lifetime=None, ble_address=None):
@@ -392,11 +400,15 @@ def run(port, preview, midi=None, bridge_port=PORT, lifetime=None, ble_address=N
                         if usb is None:
                             if midi is not None:
                                 usb = MidiLink(midi or None)
+                            elif os.name != 'nt':
+                                from macos import open_serial
+                                usb = open_serial(serial, port)
                             else:
                                 usb = serial.Serial(baudrate=115200, timeout=0.2, write_timeout=0.5)
                                 usb.port = port
                                 usb.dtr, usb.rts = False, False   # DTR/RTS map to reset+strap on the S3 USB-Serial/JTAG port
                                 usb.open()
+                            if midi is None:
                                 stop = Event()
                                 Thread(target=pump, args=(usb, stop), daemon=True).start()
                         usb.write(encode(states))
@@ -450,29 +462,44 @@ def demo(bridge_port=PORT):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bridge-port", type=int, default=PORT)
+    parser.add_argument("--bridge-port", type=int)
     parser.add_argument("--desktop", action="store_true", help="exit when all three supported desktop apps close")
     parser.add_argument('--ble', metavar='ADDRESS', help='paired BLE address; combine with --port to prefer USB')
+    parser.add_argument('--owner-pid', type=int, metavar='PID', help='with --desktop, also stay while this process runs')
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--port", help="StackChan USB CDC COM port, e.g. COM6")
+    mode.add_argument("--port", help="StackChan USB CDC port, e.g. COM6, /dev/cu.usbmodem101, or auto on macOS")
+    mode.add_argument('--ble-scan', action='store_true', help='list nearby StackChan BLE identifiers (macOS)')
+    mode.add_argument('--request-accessibility', action='store_true', help='ask macOS for the approval-prompt permission')
     mode.add_argument("--midi", nargs="?", const="", help="send over USB-MIDI instead (optional port name)")
     mode.add_argument("--preview", action="store_true", help="show states in the terminal without hardware")
     mode.add_argument("--demo", action="store_true", help="send sample states to a running bridge")
     args = parser.parse_args()
     try:
         lifetime = None
+        if args.request_accessibility:
+            from approval_macos import request_permission
+            print('Accessibility:', 'granted' if request_permission() else 'not granted yet', flush=True)
+            raise SystemExit
+        if args.owner_pid and (os.name == 'nt' or not args.desktop):
+            parser.error('--owner-pid needs --desktop and is not available on Windows')
+        if args.ble_scan:
+            import asyncio
+            from ble_transport import scan
+            found = asyncio.run(scan())
+            for identifier, name in found:
+                print(f'{identifier}  {name}')
+            raise SystemExit(None if found else 'No StackChan found. Is it on, and not connected elsewhere?')
         if args.ble and (args.preview or args.demo or args.midi is not None):
             parser.error('--ble only supports --port or standalone use')
         if args.desktop:
-            import sys
             from pathlib import Path
-            from desktop import DesktopLifetime, settings
-            lifetime = DesktopLifetime()
+            from desktop import DesktopLifetime, settings, with_owner
+            lifetime = DesktopLifetime(with_owner(args.owner_pid)) if args.owner_pid else DesktopLifetime()
             if not args.preview and not args.demo and not args.ble and args.midi is None:
                 # DSH supplies --port, whereas the Codex task uses --desktop alone.
                 port, transport, http = settings()
                 if not args.port:
-                    args.port, args.bridge_port = port, http
+                    args.port, args.bridge_port = port, args.bridge_port or http
                     if transport == 'midi':
                         args.midi = ''
                 if transport in ('ble', 'auto'):
@@ -480,6 +507,9 @@ if __name__ == "__main__":
                     args.ble = bluetooth_address()
                     if transport == 'ble' and args.ble:
                         args.port = None
+                    if sys.platform == 'darwin' and args.ble and ':' in args.ble:
+                        print('Bluetooth: macOS needs the identifier printed by --ble-scan as bleAddress.', flush=True)
+                        args.port, args.ble = port, None
             root = Path(__file__).resolve().parents[1]
             roots = [root, root.parent] if root.name == 'dsh-plugin' else [root]
             for root in roots:
@@ -487,6 +517,7 @@ if __name__ == "__main__":
                 if (deps / 'serial').is_dir():
                     sys.path.insert(0, str(deps))
                     break
+        args.bridge_port = args.bridge_port or PORT
         if args.demo:
             demo(args.bridge_port)
         elif args.port or args.preview or args.midi is not None or args.ble:

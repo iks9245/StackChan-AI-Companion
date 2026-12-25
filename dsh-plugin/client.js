@@ -102,7 +102,7 @@ window.__ModuleLoader__.load({
           h('span', { style: LABEL }, text('Python 路径', 'Python path')),
           h('input', {
             value: config.pythonPath ?? '',
-            placeholder: text('请输入 python.exe 的完整路径', 'Full path to python.exe'),
+            placeholder: text('请输入 Python 解释器的完整路径', 'Full path to the Python interpreter'),
             style: { ...FIELD, flex: 1 },
             onChange: event => change('pythonPath', event.target.value),
           })),

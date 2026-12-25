@@ -295,9 +295,52 @@ def _find_pythonw():
     return None
 
 
+def _mac_config():
+    """Shared settings. macOS apps do not see shell variables, so they are read from the file."""
+    if sys.platform != 'darwin':
+        return {}
+    try:
+        data = json.loads((Path.home() / '.dsh' / 'stackchan-status.json').read_text(encoding='utf-8-sig'))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def bridge_port():
+    return int(os.environ.get('STACKCHAN_BRIDGE_PORT') or _mac_config().get('bridgePort') or 47653)
+
+
+def _launch_mac_bridge(port):
+    """Open the bridge app built by tools/install-macos.py, which holds the macOS permissions."""
+    config = _mac_config()
+    app = Path(str(config.get('workspacePath') or '')) / '.build' / 'StackChan Bridge.app'
+    if config.get('autoStartBridge') is False or not app.is_absolute() or not app.is_dir():
+        return False
+    stamp = Path(tempfile.gettempdir()) / f'stackchan-agy-launch-{port}.ts'
+    try:
+        if time.time() - stamp.stat().st_mtime < 3:
+            return False
+    except OSError:
+        pass
+    quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.6)
+    try:
+        stamp.touch()
+        # The bridge stays only while a desktop app runs; do not open it for a CLI-only session.
+        desktop = r'/Antigravity( IDE)?\.app/Contents/MacOS/'
+        # -a: by default pgrep leaves out its own ancestors, and the app is usually one of them.
+        if subprocess.run(['/usr/bin/pgrep', '-a', '-U', str(os.getuid()), '-f', desktop], **quiet).returncode:
+            return False
+        subprocess.run(['/usr/bin/open', '-g', '-j', str(app), '--args', '--bridge-port', str(port)], **quiet)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _launch_bridge(port):
     if os.environ.get('STACKCHAN_AUTO_START', '1').strip().lower() in ('0', 'false', 'no', 'off'):
         return False
+    if sys.platform == 'darwin':
+        return _launch_mac_bridge(port)
     bridge_script = _bridge_script()
     if not bridge_script.is_file():
         return False
@@ -345,7 +388,7 @@ def send(event):
     if not event:
         return
     try:
-        port = int(os.environ.get('STACKCHAN_BRIDGE_PORT', '47653'))
+        port = bridge_port()
         body = json.dumps(event).encode('utf-8')
     except (ValueError, OverflowError, TypeError, RecursionError):
         return

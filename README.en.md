@@ -1,5 +1,7 @@
 # StackChan AI Companion
 
+> **Modified version:** this is a macOS port of [DTKJS/StackChan-AI-Companion](https://github.com/DTKJS/StackChan-AI-Companion). On a Mac, use this source tree and follow [MACOS.md](MACOS.md) (Traditional Chinese). The release packages linked below come from the original project and support Windows only.
+
 [简体中文](README.md) · **English**　|　[Download the bilingual suite](https://github.com/DTKJS/StackChan-AI-Companion/releases/download/v2026.12.25/StackChan-Suite-2026.12.25.zip) · [Release notes](https://github.com/DTKJS/StackChan-AI-Companion/releases/tag/v2026.12.25) · [Connection guide](CONNECTION.en.md) · [Non-commercial license](LICENSE)
 
 See what DeepSeek Harness (DSH), Codex, and Antigravity are doing on your M5Stack StackChan. Your robot puts on glasses when an assistant reads a file, raises a magnifying glass during a search, and shows a test tube while tests run. Install one plugin or share one robot between all three assistants.

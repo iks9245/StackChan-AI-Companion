@@ -1,9 +1,11 @@
-"""Windows desktop lifetime, checked only by a running StackChan bridge."""
+"""Desktop app lifetime (Windows and macOS), checked only by a running StackChan bridge."""
 import ctypes as ct
 from ctypes import wintypes as w
 import json
 import os
 from pathlib import Path
+import re
+import sys
 import time
 
 
@@ -64,8 +66,29 @@ def windows_sources():
     return sources
 
 
+def desktop_sources():
+    if sys.platform == 'darwin':
+        from macos import running_sources
+        return running_sources()
+    return windows_sources()
+
+
+def with_owner(pid, detect=desktop_sources):
+    """Also count one DSH host process, which may be `dsh web` without a desktop app."""
+    def sources():
+        owners = detect()
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return owners
+        except PermissionError:
+            pass
+        return owners | {'dsh'}
+    return sources
+
+
 class DesktopLifetime:
-    def __init__(self, detect=windows_sources, clock=time.monotonic):
+    def __init__(self, detect=desktop_sources, clock=time.monotonic):
         self.detect, self.clock = detect, clock
         self.previous = set()
         self.next_poll = 0
@@ -103,7 +126,10 @@ def bluetooth_address():
 
 def settings():
     data = _config()
-    port = os.getenv('STACKCHAN_COM_PORT', data.get('comPort', 'COM3'))
+    mac = sys.platform == 'darwin'
+    port = os.getenv('STACKCHAN_COM_PORT', data.get('comPort', 'auto' if mac else 'COM3'))
+    if mac and re.fullmatch(r'(?i)COM\d+', port):
+        port = 'auto'  # a value left over from a Windows configuration
     transport = os.getenv('STACKCHAN_TRANSPORT', data.get('transport', 'serial'))
     http = int(os.getenv('STACKCHAN_BRIDGE_PORT', data.get('bridgePort', 47653)))
     return port, transport, http

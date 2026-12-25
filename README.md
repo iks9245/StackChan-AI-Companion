@@ -1,5 +1,7 @@
 # StackChan AI Companion
 
+> **修改版說明**：這是 [DTKJS/StackChan-AI-Companion](https://github.com/DTKJS/StackChan-AI-Companion) 的 macOS 修改版。Mac 使用者請看 [macOS 安裝指南](MACOS.md)，並使用本倉庫源碼；下方連結的發布包來自原版，只支援 Windows。
+
 **简体中文** · [English](README.en.md)　|　[下载双语套件](https://github.com/DTKJS/StackChan-AI-Companion/releases/download/v2026.12.25/StackChan-Suite-2026.12.25.zip) · [版本说明](https://github.com/DTKJS/StackChan-AI-Companion/releases/tag/v2026.12.25) · [连接指南](CONNECTION.md) · [非商业使用许可](LICENSE.zh-CN.md)
 
 让桌面的 M5Stack StackChan 显示 DeepSeek Harness（DSH）、Codex 和 Antigravity 的工作状态。读文件时，机器人戴上眼镜；搜索时，它举起放大镜；运行测试时，屏幕上会出现试管。你可以只安装一款插件，也可以让三款助手共用一台机器人。

@@ -3,8 +3,12 @@ import hashlib
 import http.client
 import json
 import os
+from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
+import time
 
 PHASES = {
     'UserPromptSubmit': 'thinking', 'PreModelRequest': 'thinking',
@@ -127,17 +131,67 @@ def decode(payload):
     return result
 
 
-def send(event):
+def mac_config():
+    """Shared settings. macOS apps do not see shell variables, so the port is read here too."""
     try:
-        if event:
-            port = int(os.environ.get('STACKCHAN_BRIDGE_PORT', '47653'))
-            connection = http.client.HTTPConnection('127.0.0.1', port, timeout=0.3)
-            try:
-                connection.request('POST', '/event', json.dumps(event), {'Content-Type': 'application/json'})
-                connection.getresponse().close()
-            finally:
-                connection.close()
-    except (ValueError, OverflowError, OSError, http.client.HTTPException, RecursionError):
+        data = json.loads((Path.home() / '.dsh' / 'stackchan-status.json').read_text(encoding='utf-8-sig'))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def start_bridge(config, port):
+    """macOS has no app-launch event for a scheduled task, so the first hook opens the bridge."""
+    app = Path(str(config.get('workspacePath') or '')) / '.build' / 'StackChan Bridge.app'
+    if config.get('autoStartBridge') is False or not app.is_absolute() or not app.is_dir():
+        return False
+    stamp = Path(tempfile.gettempdir()) / f'stackchan-codex-launch-{port}.ts'
+    try:
+        if time.time() - stamp.stat().st_mtime < 3:
+            return False
+    except OSError:
+        pass
+    quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.6)
+    try:
+        stamp.touch()
+        # The bridge stays only while a desktop app runs; do not open it for a CLI-only session.
+        desktop = r'/(ChatGPT|Codex)\.app/Contents/MacOS/'
+        # -a: by default pgrep leaves out its own ancestors, and the app is usually one of them.
+        if subprocess.run(['/usr/bin/pgrep', '-a', '-U', str(os.getuid()), '-f', desktop], **quiet).returncode:
+            return False
+        subprocess.run(['/usr/bin/open', '-g', '-j', str(app), '--args', '--bridge-port', str(port)], **quiet)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def post(event, port):
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=0.3)
+    try:
+        connection.request('POST', '/event', json.dumps(event), {'Content-Type': 'application/json'})
+        connection.getresponse().close()
+    finally:
+        connection.close()
+
+
+def send(event):
+    if not event:
+        return
+    try:
+        config = mac_config() if sys.platform == 'darwin' else {}
+        port = int(os.environ.get('STACKCHAN_BRIDGE_PORT') or config.get('bridgePort') or 47653)
+        try:
+            post(event, port)
+        except ConnectionRefusedError:
+            if sys.platform != 'darwin' or event['state'] == 'idle' or not start_bridge(config, port):
+                return
+            for _ in range(3):
+                time.sleep(0.2)
+                try:
+                    return post(event, port)
+                except ConnectionRefusedError:
+                    continue
+    except (ValueError, TypeError, OverflowError, OSError, http.client.HTTPException, RecursionError):
         pass  # A missing bridge or malformed input must never affect a turn.
 
 

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import time
 from datetime import datetime
 
@@ -133,9 +134,24 @@ def _approval_call(func_name):
         return False
 
 
+def _approval_macos(source):
+    try:
+        from approval_macos import visible
+        return visible(source)
+    except ImportError:
+        return False  # the optional dependency is not installed
+    except Exception as error:  # a failed query must not end the watcher thread
+        print(f'Approval check failed: {type(error).__name__}', flush=True)
+        return False
+
+
 def approval_visible():
+    if sys.platform == 'darwin':
+        return _approval_macos('codex')
     return _approval_call('approval_visible')
 
 
 def agy_approval_visible():
+    if sys.platform == 'darwin':
+        return _approval_macos('antigravity')
     return _approval_call('agy_approval_visible')
