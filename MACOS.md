@@ -2,7 +2,7 @@
 
 本目錄是 [DTKJS/StackChan-AI-Companion](https://github.com/DTKJS/StackChan-AI-Companion) 的修改版，加入 macOS 12 或以上版本的電腦端支援。機器人固件沒有改動，Windows 的用法也不變。
 
-> **驗證範圍**：安裝、自動開關和狀態傳送已在 GitHub 的 macOS 26（Apple Silicon）機器上自動測試。USB 實機連線、藍牙配對和批准提示偵測仍需要用真實的機器人與 App 確認。
+> **驗證範圍**：安裝和狀態傳送已在 GitHub 的 macOS 26（Apple Silicon）和 macOS 15（Intel）機器上自動測試，自動開關已在 macOS 15（Intel）上測試。USB 實機連線、藍牙配對和批准提示偵測仍需要用真實的機器人與 App 確認。
 
 ## 1. 準備
 
