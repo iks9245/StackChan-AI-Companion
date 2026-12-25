@@ -51,6 +51,27 @@ jobs:
           pgrep -a -U "$(id -u)" -f 'StackChan Bridge\.app/Contents/MacOS/'
           pkill -U "$(id -u)" -x StackChanBridge
           sleep 1; ! nc -z 127.0.0.1 47653
+      - name: Start and stop with a stand-in ChatGPT.app
+        run: |
+          echo '{"hook_event_name":"PreToolUse","session_id":"ci","tool_name":"apply_patch"}' > "$RUNNER_TEMP/event.json"
+          app="$RUNNER_TEMP/ChatGPT.app"; mkdir -p "$app/Contents/MacOS"
+          plutil -create xml1 "$app/Contents/Info.plist"
+          plutil -insert CFBundleIdentifier -string com.openai.codex "$app/Contents/Info.plist"
+          plutil -insert CFBundleExecutable -string ChatGPT "$app/Contents/Info.plist"
+          echo 'int system(const char *); int pause(void); int main(int c, char **v) { return system(v[1]) + pause(); }' |
+            clang -x c - -o "$app/Contents/MacOS/ChatGPT"
+          ! nc -z 127.0.0.1 47653
+          # As in the real app, the hook is a descendant of the app it looks for.
+          "$app/Contents/MacOS/ChatGPT" "time /usr/bin/python3 -I -B plugins/stackchan-codex/hooks/status.py < '$RUNNER_TEMP/event.json'" &
+          fake=$!
+          for _ in $(seq 40); do nc -z 127.0.0.1 47653 && break; sleep 0.25; done
+          sleep 5; cat ~/Library/Logs/StackChanBridge.log
+          nc -z 127.0.0.1 47653   # still up after the 3 s grace: the app was recognised
+          /usr/bin/python3 -I -B plugins/stackchan-codex/hooks/status.py < "$RUNNER_TEMP/event.json"
+          sleep 1; grep -q 'CODEX CODING' ~/Library/Logs/StackChanBridge.log
+          grep -q 'StackChan not found on USB' ~/Library/Logs/StackChanBridge.log
+          kill $fake; sleep 7
+          ! nc -z 127.0.0.1 47653
       - name: Uninstall
         run: |
           python tools/install-macos.py --uninstall
