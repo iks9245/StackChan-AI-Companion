@@ -21,7 +21,11 @@ jobs:
       - run: node --test tests/dsh.test.mjs
 
   macos:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]  # Apple Silicon and Intel
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
